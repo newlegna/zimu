@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Narra — transcript-first video editor</title>
+  <script>
+    document.documentElement.dataset.theme = localStorage.getItem('narra-theme') || localStorage.getItem('zimu-theme') ||
+      (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+  </script>
+  <link rel="stylesheet" href="/icons/regular/style.css" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body data-view="drop">
+  <header class="topbar">
+    <div class="brand">Narra</div>
+    <div class="project-name" id="projectName">Untitled story</div>
+    <div class="duration-summary" id="durationSummary" hidden>
+      <span>Original <b id="originalDuration">0:00</b></span>
+      <i class="ph ph-arrow-right"></i>
+      <span class="edited">Edited <b id="editedDuration">0:00</b></span>
+    </div>
+      <div class="top-actions">
+        <button class="icon-btn" id="themeToggle" type="button" aria-label="Switch to light mode" title="Switch to light mode"><i class="ph ph-sun"></i></button>
+        <button class="icon-btn editor-only" id="undoBtn" title="Restore transcript" aria-label="Restore transcript"><i class="ph ph-arrow-counter-clockwise"></i></button>
+        <button class="primary editor-only" id="exportBtn"><i class="ph ph-export"></i> Export</button>
+        <a id="downloadLink" class="download-btn editor-only" hidden download><i class="ph ph-download-simple"></i> Download</a>
+      </div>
+  </header>
+
+  <main>
+    <section id="dropSection" class="welcome">
+      <div id="dropZone">
+        <i class="ph ph-video drop-icon"></i>
+        <h1>Edit video like a document.</h1>
+        <p>Drop a talking-head video. Narra transcribes it, trims pauses, adds subtitles, and lets you shape the story by deleting words.</p>
+        <button class="choose-btn" type="button"><i class="ph ph-upload-simple"></i> Choose video</button>
+        <span class="file-hint">MP4 or MOV · up to 500 MB</span>
+        <input type="file" id="fileInput" accept="video/*" hidden />
+      </div>
+      <p class="engine-note" id="engineNote"></p>
+    </section>
+
+    <section id="progressSection" class="progress-wrap" hidden>
+      <div class="spinner"></div>
+      <h2 id="progressStage">Uploading…</h2>
+      <p id="progressDetail"></p>
+    </section>
+
+    <section id="editorSection" hidden>
+      <div class="editor-workspace">
+        <aside class="agent-pane" aria-label="Motion Agent">
+          <div class="agent-heading">
+            <div><span class="eyebrow">AI</span><h2>Motion Agent</h2></div>
+            <span class="agent-status"><span></span> Ready</span>
+          </div>
+          <div id="agentConversation" class="agent-conversation" aria-live="polite">
+            <div class="agent-message agent-message-assistant">
+              <span class="agent-avatar"><i class="ph ph-sparkle"></i></span>
+              <div><strong>Build graphics by describing them.</strong><p>I can add titles, lower thirds, callouts, custom overlays, and end cards at the playhead.</p></div>
+            </div>
+          </div>
+          <div class="agent-ideas" aria-label="Prompt ideas">
+            <button type="button" data-agent-prompt="Add a lime statistic callout that says 3x faster for 3 seconds with a soft pop"><i class="ph ph-chart-line-up"></i> Statistic callout</button>
+            <button type="button" data-agent-prompt="Create a lower third at the playhead that says Angel — AI creator, with a coral accent"><i class="ph ph-identification-card"></i> Lower third</button>
+            <button type="button" data-agent-prompt="Make an end card that says Follow for part two with @narra underneath"><i class="ph ph-flag-checkered"></i> End card</button>
+          </div>
+          <form id="agentComposer" class="agent-composer">
+            <label for="agentPrompt">Tell AI what motion graphic to make</label>
+            <textarea id="agentPrompt" rows="3" placeholder="Add a lime callout at 7 seconds that says…"></textarea>
+            <div class="agent-composer-actions">
+              <span><i class="ph ph-navigation-arrow"></i> Uses playhead</span>
+              <button id="agentSendBtn" type="submit" aria-label="Create motion graphic"><i class="ph ph-arrow-up"></i></button>
+            </div>
+          </form>
+        </aside>
+        <section class="preview-pane">
+          <div class="phone-frame">
+            <video id="previewVideo" playsinline></video>
+            <div class="cut-badge"><span></span> Previewing edited cut</div>
+            <div id="entityOverlay" hidden>
+              <img id="entityImage" alt="" />
+              <span id="entityLabel"></span>
+            </div>
+            <div id="emojiOverlay" hidden role="img" aria-label="Emoji overlay"><span></span></div>
+            <div id="componentOverlay" aria-live="polite"></div>
+            <div id="titleOverlay"></div>
+            <div id="subOverlay"><div id="subZh"></div><div id="subEn"></div></div>
+          </div>
+          <div class="transport">
+            <button id="playPauseBtn" class="transport-btn" aria-label="Play"><i class="ph ph-play"></i></button>
+            <span id="currentTime">0:00</span><span class="slash">/</span><span id="transportDuration">0:00</span>
+            <span class="ratio">9:16</span>
+            <button id="fullscreenBtn" class="transport-btn" aria-label="Fullscreen"><i class="ph ph-corners-out"></i></button>
+          </div>
+          <input type="range" class="video-progress" id="videoProgress" min="0" max="1000" value="0" aria-label="Video progress" />
+        </section>
+
+        <section class="transcript-pane">
+          <div class="transcript-heading">
+            <div>
+              <span class="eyebrow">Full transcript · crossed-out words are removed</span>
+              <h1>Shape the story by deleting words.</h1>
+            </div>
+            <label class="live-toggle"><input type="checkbox" id="previewCuts" checked /><span></span> Live cut preview</label>
+          </div>
+          <div id="segmentList"></div>
+          <div class="edit-summary">
+            <div><i class="ph ph-scissors"></i><span id="transcriptEditNote">Delete words to cut their spoken time.</span></div>
+            <button id="restoreTranscriptBtn" class="text-btn">Restore deleted text</button>
+          </div>
+        </section>
+      </div>
+
+      <details class="timeline-panel" id="timelinePanel" open>
+        <summary>
+          <span class="timeline-title"><i class="ph ph-film-strip"></i><strong>Timeline</strong><small>Drag items to move · drag edges to trim</small></span>
+          <span class="timeline-readout"><b id="timelineCurrent">0:00</b><span>/</span><span id="timelineDuration">0:00</span></span>
+          <i class="ph ph-caret-down"></i>
+        </summary>
+        <div class="timeline-body">
+          <div class="timeline-ruler-row"><span class="timeline-track-label">Time</span><div id="timelineRuler" class="timeline-ruler"></div></div>
+          <div class="timeline-tracks" id="timelineTracks"></div>
+        </div>
+      </details>
+
+      <section class="inspector">
+        <div class="inspector-section subtitles-settings">
+          <h2>Subtitles</h2>
+          <label><span>Language</span><select id="subtitleMode"><option value="none">No subtitles</option><option value="english" selected>English only</option><option value="chinese">Chinese only</option><option value="both">English + Chinese</option></select></label>
+          <label class="range-field"><span>Size</span><input type="range" id="fontSize" min="0" max="100" value="50" /></label>
+          <label><span>Color</span><input type="color" id="subColor" value="#ffffff" /></label>
+          <label class="range-field"><span>Position</span><input type="range" id="positionPct" min="0" max="90" value="12" /></label>
+          <label><span>Outline</span><input type="color" id="outlineColor" value="#000000" /></label>
+        </div>
+        <div class="inspector-section automation-settings">
+          <h2>Automation</h2>
+          <label class="switch-row"><input type="checkbox" id="removePauses" checked /><span class="switch"></span><span><strong>Remove pauses</strong><small>Cut silent gaps over 0.65s</small></span></label>
+          <details class="settings-detail image-card">
+            <summary><i class="ph ph-image"></i><span><strong>Auto visuals</strong><small>Matches what you mention</small></span><i class="ph ph-caret-down"></i></summary>
+            <div class="overlay-popover">
+              <div class="auto-visuals-heading">
+                <div><strong>Transcript matches</strong><small>Portraits and logos appear near the top when mentioned.</small></div>
+                <button id="refreshImagesBtn" type="button" class="mini"><i class="ph ph-sparkle"></i> Find visuals</button>
+              </div>
+              <p id="imageMatchStatus" class="image-match-status" aria-live="polite"></p>
+              <div id="imageList"></div>
+              <div class="image-add-row"><input id="imageQuery" type="text" placeholder="Person, brand, or topic…" /><button id="addImageBtn" class="mini">Add</button></div>
+              <div class="emoji-section">
+                <small class="section-label">Add an emoji at the playhead</small>
+                <div class="emoji-presets" aria-label="Emoji presets">
+                  <button type="button" data-emoji="✨">✨</button><button type="button" data-emoji="🔥">🔥</button><button type="button" data-emoji="😂">😂</button><button type="button" data-emoji="❤️">❤️</button><button type="button" data-emoji="🤯">🤯</button>
+                </div>
+                <div class="emoji-add-row"><input id="emojiInput" type="text" value="✨" maxlength="32" aria-label="Emoji" /><button id="addEmojiBtn" class="mini">Add here</button></div>
+                <div id="emojiList"></div>
+              </div>
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <div class="export-footer">
+        <button id="restartBtn" class="ghost"><i class="ph ph-arrow-left"></i> New video</button>
+        <details class="settings-detail reference-card">
+          <summary><i class="ph ph-camera"></i><span><strong>Style reference</strong><small>Title + subtitle inspo</small></span><i class="ph ph-caret-down"></i></summary>
+          <div class="reference-popover">
+            <div id="referenceEmpty" class="reference-dropzone" tabindex="0" role="button" aria-label="Upload a style reference screenshot">
+              <i class="ph ph-image-square"></i>
+              <strong>Drop or paste a screenshot</strong>
+              <small>Use any title or subtitle style as a visual reference.</small>
+              <button type="button" class="mini" id="chooseReferenceBtn"><i class="ph ph-upload-simple"></i> Choose screenshot</button>
+            </div>
+            <div id="referenceReady" class="reference-ready" hidden>
+              <img id="referencePreview" alt="Uploaded title and subtitle style reference" />
+              <div class="reference-meta">
+                <div><strong id="referenceName">Style reference</strong><small>Pick an accent, then apply the look.</small></div>
+                <button type="button" id="removeReferenceBtn" class="icon-btn" aria-label="Remove style reference"><i class="ph ph-trash"></i></button>
+              </div>
+              <div><small class="section-label">Colors found in the screenshot</small><div id="referencePalette" class="reference-palette"></div></div>
+              <button type="button" id="applyReferenceBtn" class="reference-apply"><i class="ph ph-sparkle"></i> Apply to title & subtitles</button>
+            </div>
+            <input id="referenceInput" type="file" accept="image/png,image/jpeg,image/webp" hidden />
+          </div>
+        </details>
+        <details class="settings-detail title-card">
+          <summary><i class="ph ph-text-aa"></i><span><strong>Title text</strong><small>Optional hook at the top</small></span><i class="ph ph-caret-down"></i></summary>
+          <div class="title-popover">
+            <span class="reference-badge"><i class="ph ph-sparkle"></i> Style matched from your screenshot</span>
+            <input type="text" id="titleZh" class="title-zh" placeholder="Type your title…" />
+            <label><span>Style</span><select id="titlePreset"><option value="editorial-lime" selected>Editorial + lime</option><option value="classic">Classic serif</option></select></label>
+            <div class="title-accent-row">
+              <label><span>Highlight word</span><input type="text" id="titleAccent" placeholder="Last word" /></label>
+              <label><span>Highlight</span><input type="color" id="titleAccentColor" value="#a8ff4f" /></label>
+            </div>
+            <label><span>Serif font</span><select id="titleFont"><option value="didot" selected>Elegant — Didot</option><option value="new-york">Editorial — New York</option><option value="georgia">Classic — Georgia</option><option value="baskerville">Book — Baskerville</option><option value="songti">Chinese Serif — Songti</option></select></label>
+            <label><span>Size</span><input type="range" id="titleSize" min="0" max="100" value="50" /></label>
+            <label><span>From top</span><input type="range" id="titleTop" min="2" max="60" value="17" /></label>
+          </div>
+        </details>
+        <details class="settings-detail component-card">
+          <summary><i class="ph ph-squares-four"></i><span><strong>Components</strong><small>Titles, callouts + end cards</small></span><span id="componentCount" class="component-count">0</span><i class="ph ph-caret-down"></i></summary>
+          <div class="component-popover">
+            <div class="component-library">
+              <div class="component-library-heading"><div><span class="eyebrow">Overlay library</span><h3>Add a component</h3></div><small>Placed at the playhead</small></div>
+              <div class="component-presets">
+                <button type="button" data-component-preset="opening-title"><i class="ph ph-text-t"></i><span><strong>Opening title</strong><small>Editorial hook</small></span></button>
+                <button type="button" data-component-preset="lower-third"><i class="ph ph-identification-card"></i><span><strong>Lower third</strong><small>Name or context</small></span></button>
+                <button type="button" data-component-preset="callout"><i class="ph ph-quotes"></i><span><strong>Callout</strong><small>Quote or statistic</small></span></button>
+                <button type="button" data-component-preset="end-card"><i class="ph ph-flag-checkered"></i><span><strong>End card</strong><small>Closing action</small></span></button>
+                <button type="button" data-component-preset="custom"><i class="ph ph-plus-square"></i><span><strong>Custom overlay</strong><small>Build your own</small></span></button>
+              </div>
+              <div class="saved-library-heading"><span>Your saved components</span><small id="savedComponentCount">0 saved</small></div>
+              <div id="savedComponentList" class="saved-component-list"></div>
+              <div class="project-components-heading">In this video</div>
+              <div id="componentList" class="component-list"></div>
+            </div>
+            <form id="componentEditor" class="component-editor" hidden>
+              <div class="component-editor-heading"><div><span class="eyebrow">Selected component</span><h3 id="componentEditorName">Opening title</h3></div><button type="button" id="deleteComponentBtn" class="icon-btn" aria-label="Delete component"><i class="ph ph-trash"></i></button></div>
+              <label class="component-title-field"><span>Title</span><input id="componentTitle" type="text" maxlength="100" /></label>
+              <label class="component-subtitle-field"><span>Supporting text</span><input id="componentSubtitle" type="text" maxlength="140" /></label>
+              <div class="component-field-grid timing-grid">
+                <label><span>Start</span><input id="componentStart" type="number" min="0" step="0.1" /></label>
+                <label><span>End</span><input id="componentEnd" type="number" min="0.1" step="0.1" /></label>
+                <button type="button" id="componentAtPlayhead" class="mini"><i class="ph ph-navigation-arrow"></i> Use playhead</button>
+              </div>
+              <div class="component-field-grid">
+                <label><span>Position</span><select id="componentPosition"><option value="top">Top</option><option value="center">Center</option><option value="bottom">Bottom</option></select></label>
+                <label><span>Entrance</span><select id="componentAnimation"><option value="fade">Fade</option><option value="pop">Soft pop</option><option value="none">None</option></select></label>
+                <label><span>Text</span><input id="componentTextColor" type="color" value="#ffffff" /></label>
+                <label><span>Accent</span><input id="componentAccentColor" type="color" value="#d84f3d" /></label>
+                <label><span>BG</span><input id="componentBackgroundColor" type="color" value="#201f1b" /></label>
+              </div>
+              <div class="save-component-row">
+                <label><span>Library name</span><input id="componentTemplateName" type="text" maxlength="60" placeholder="My reusable overlay" /></label>
+                <button type="button" id="saveComponentBtn" class="mini"><i class="ph ph-bookmark-simple"></i> Save for future videos</button>
+              </div>
+            </form>
+          </div>
+        </details>
+        <p id="exportStatus"></p>
+      </div>
+    </section>
+  </main>
+
+  <div id="errorBanner" hidden></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+node_modules/
+.env
+.narra-data/
+.tools/
+
+# Local backups and visual QA captures
+/zimu-project-backup.zip
+/narra-*.png
+/narra-*.jpg
+/*-qa.png
+/*-comparison*.png
+/*-comparison*.jpg
+/title-export-*.png
