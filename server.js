@@ -4,18 +4,22 @@ import multer from 'multer';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import QRCode from 'qrcode';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { detectSilences, splitSegmentsByWords, transcribe } from './lib/transcribe.js';
 import { translateSegments, translateText } from './lib/translate.js';
 import { burnSubtitles } from './lib/burn.js';
 import { detectEntityMentions, findEntityImage } from './lib/images.js';
+import { generateTitleFromTranscript } from './lib/title.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 4310;
 const WORK_ROOT = path.join(os.tmpdir(), 'zimu');
 await mkdir(WORK_ROOT, { recursive: true });
-const PROFILE_ROOT = path.join(__dirname, '.narra-data');
+const PROFILE_ROOT = process.env.VERCEL
+  ? path.join(os.tmpdir(), 'narra-profile')
+  : path.join(__dirname, '.narra-data');
 const COMPONENT_LIBRARY_FILE = path.join(PROFILE_ROOT, 'component-library.json');
 await mkdir(PROFILE_ROOT, { recursive: true });
 
@@ -76,6 +80,13 @@ async function processJob(id) {
   job.status = 'finding-images';
   job.detail = 'finding simple photos, portraits, and verified logos';
   job.images = await buildAutomaticImages(job.segments, job.dir, onProgress);
+  job.status = 'drafting-title';
+  job.detail = 'drafting a title suggestion';
+  try {
+    job.generatedTitle = await generateTitleFromTranscript(job.segments);
+  } catch (err) {
+    console.warn('Auto title generation warning:', err.message);
+  }
   job.status = 'ready';
   job.detail = '';
 }
@@ -230,6 +241,7 @@ app.get('/api/status/:id', (req, res) => {
       ? (job.emojis || []).map(publicEmoji)
       : undefined,
     components: job.status === 'ready' || job.status === 'done' ? (job.components || []) : undefined,
+    generatedTitle: job.status === 'ready' || job.status === 'done' ? job.generatedTitle : undefined,
     error: job.error,
   });
 });
@@ -381,6 +393,28 @@ app.post('/api/translate-text', async (req, res) => {
   }
 });
 
+app.post('/api/generate-title/:id?', async (req, res) => {
+  try {
+    let segments = req.body?.segments;
+    if (!segments && req.params?.id) {
+      const job = jobs.get(req.params.id);
+      segments = job?.segments;
+    }
+    if (!segments || !segments.length) {
+      return res.status(400).json({ error: 'No transcript segments available.' });
+    }
+    const result = await generateTitleFromTranscript(segments);
+    if (req.params?.id) {
+      const job = jobs.get(req.params.id);
+      if (job) job.generatedTitle = result;
+    }
+    res.json(result);
+  } catch (err) {
+    console.error('generate-title failed:', err);
+    res.status(500).json({ error: err.message || 'Could not generate title.' });
+  }
+});
+
 app.get('/api/config', (req, res) => {
   res.json({
     hasClaudeKey: Boolean(process.env.ANTHROPIC_API_KEY),
@@ -388,8 +422,28 @@ app.get('/api/config', (req, res) => {
   });
 });
 
-app.listen(PORT, () => {
+function getLanIp() {
+  const interfaces = Object.values(os.networkInterfaces()).flat();
+  const candidate = interfaces.find((iface) => iface && iface.family === 'IPv4' && !iface.internal);
+  return candidate?.address || null;
+}
+
+app.get('/api/lan-info', async (req, res) => {
+  const ip = getLanIp();
+  if (!ip) return res.json({ url: null, qr: null });
+  const url = `http://${ip}:${PORT}`;
+  try {
+    const qr = await QRCode.toDataURL(url, { margin: 1, width: 220 });
+    res.json({ url, qr });
+  } catch (error) {
+    res.json({ url, qr: null });
+  }
+});
+
+app.listen(PORT, '0.0.0.0', () => {
+  const lanIp = getLanIp();
   console.log(`Narra running at http://localhost:${PORT}`);
+  if (lanIp) console.log(`On your phone (same Wi-Fi): http://${lanIp}:${PORT}`);
   console.log(process.env.ANTHROPIC_API_KEY ? 'Translation: Claude (API key found)' : 'Translation: free endpoint (add ANTHROPIC_API_KEY to .env for better quality)');
   console.log('Topic photos: Openverse (no API key required)');
 });

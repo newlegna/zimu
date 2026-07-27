@@ -13,8 +13,12 @@
 </head>
 <body data-view="drop">
   <header class="topbar">
-    <div class="brand">Narra</div>
-    <div class="project-name" id="projectName">Untitled story</div>
+    <button class="icon-btn mobile-back-btn editor-only" id="mobileBackBtn" type="button" aria-label="Back to new video"><i class="ph ph-caret-left"></i></button>
+    <div class="brand-group">
+      <div class="brand" id="brandWordmark">Narra</div>
+      <span class="mobile-context-label" id="mobileContextLabel" hidden></span>
+      <div class="project-name" id="projectName">Untitled story</div>
+    </div>
     <div class="duration-summary" id="durationSummary" hidden>
       <span>Original <b id="originalDuration">0:00</b></span>
       <i class="ph ph-arrow-right"></i>
@@ -39,6 +43,14 @@
         <input type="file" id="fileInput" accept="video/*" hidden />
       </div>
       <p class="engine-note" id="engineNote"></p>
+      <div class="phone-continue" id="phoneContinue" hidden>
+        <img id="phoneQr" alt="QR code that opens Narra on your phone" />
+        <div class="phone-continue-copy">
+          <strong>Skip the AirDrop</strong>
+          <small>Scan with your phone to upload straight from your camera roll — same Wi-Fi network.</small>
+          <div class="phone-continue-link"><span id="phoneLanUrl"></span><button type="button" id="copyLanLink" class="text-btn">Copy link</button></div>
+        </div>
+      </div>
     </section>
 
     <section id="progressSection" class="progress-wrap" hidden>
@@ -61,6 +73,7 @@
             </div>
           </div>
           <div class="agent-ideas" aria-label="Prompt ideas">
+            <button type="button" data-agent-prompt="Generate a punchy title hook for this video"><i class="ph ph-text-aa"></i> Generate title</button>
             <button type="button" data-agent-prompt="Add a lime statistic callout that says 3x faster for 3 seconds with a soft pop"><i class="ph ph-chart-line-up"></i> Statistic callout</button>
             <button type="button" data-agent-prompt="Create a lower third at the playhead that says Angel — AI creator, with a coral accent"><i class="ph ph-identification-card"></i> Lower third</button>
             <button type="button" data-agent-prompt="Make an end card that says Follow for part two with @narra underneath"><i class="ph ph-flag-checkered"></i> End card</button>
@@ -84,8 +97,14 @@
             </div>
             <div id="emojiOverlay" hidden role="img" aria-label="Emoji overlay"><span></span></div>
             <div id="componentOverlay" aria-live="polite"></div>
-            <div id="titleOverlay"></div>
-            <div id="subOverlay"><div id="subZh"></div><div id="subEn"></div></div>
+            <div id="titleOverlay" title="Drag to move · drag a corner to resize"></div>
+            <div id="subOverlay" title="Drag to move · drag a corner to resize"><div id="subZh"></div><div id="subEn"></div></div>
+            <div id="overlaySelectionBox" class="overlay-selection-box" hidden>
+              <span class="overlay-resize-handle" data-corner="tl"></span>
+              <span class="overlay-resize-handle" data-corner="tr"></span>
+              <span class="overlay-resize-handle" data-corner="bl"></span>
+              <span class="overlay-resize-handle" data-corner="br"></span>
+            </div>
           </div>
           <div class="transport">
             <button id="playPauseBtn" class="transport-btn" aria-label="Play"><i class="ph ph-play"></i></button>
@@ -96,23 +115,144 @@
           <input type="range" class="video-progress" id="videoProgress" min="0" max="1000" value="0" aria-label="Video progress" />
         </section>
 
+        <div class="mobile-chip-row" id="mobileChipRow">
+          <span class="mobile-duration-chip" id="mobileDurationChip"></span>
+          <button type="button" class="mobile-chip" id="mobileAutoCutChip">
+            <i class="ph ph-scissors"></i><span>Auto-cut</span><small id="mobileAutoCutSub"></small>
+          </button>
+          <button type="button" class="mobile-chip" id="mobileTitleChip">
+            <i class="ph ph-text-aa"></i><span>Title</span><small id="mobileTitleChipSub"></small>
+          </button>
+          <button type="button" class="mobile-chip" id="mobileSubsChip">
+            <i class="ph ph-closed-captioning"></i><span>Subtitles</span><small id="mobileSubsChipSub"></small>
+          </button>
+          <button type="button" class="mobile-chip" id="mobileEndCardChip">
+            <i class="ph ph-flag-checkered"></i><span>End card</span><small id="mobileEndCardChipSub"></small>
+          </button>
+          <label class="live-toggle chip-row-live-toggle"><input type="checkbox" id="previewCuts" checked /><span></span> Live cut preview</label>
+        </div>
         <section class="transcript-pane">
           <div class="transcript-heading">
             <div>
               <span class="eyebrow">Full transcript · crossed-out words are removed</span>
               <h1>Shape the story by deleting words.</h1>
             </div>
-            <label class="live-toggle"><input type="checkbox" id="previewCuts" checked /><span></span> Live cut preview</label>
           </div>
           <div id="segmentList"></div>
           <div class="edit-summary">
+            <div class="kept-removed-legend"><i class="kept-dot"></i> Kept<i class="removed-dot"></i> Removed</div>
             <div><i class="ph ph-scissors"></i><span id="transcriptEditNote">Delete words to cut their spoken time.</span></div>
             <button id="restoreTranscriptBtn" class="text-btn">Restore deleted text</button>
+            <button type="button" id="showTimelineBtn" class="text-btn show-timeline-btn">Show timeline <i class="ph ph-caret-down"></i></button>
           </div>
         </section>
+
+        <div class="mobile-sheet" id="titleSheet" hidden>
+          <div class="mobile-sheet-grabber"></div>
+          <div class="selected-eyebrow"><span>Selected</span><b>Title card</b><small id="titleSheetTimeRange"></small></div>
+          <div class="mobile-sheet-header"><h3>Title card</h3><button type="button" class="sheet-done" data-close-sheet="titleSheet">Done</button></div>
+          <div class="mobile-sheet-body">
+            <div class="sheet-title-preview" id="sheetTitlePreview">Add a title to your video</div>
+            <input type="text" id="sheetTitleInput" class="sheet-title-input" placeholder="Type your title…" hidden />
+            <div class="sheet-title-actions">
+              <button type="button" class="sheet-chip" id="sheetRegenerateBtn"><i class="ph ph-sparkle"></i> Regenerate</button>
+              <button type="button" class="sheet-chip" id="sheetEditTitleBtn"><i class="ph ph-pencil-simple"></i> Edit</button>
+            </div>
+            <div class="sheet-field">
+              <span class="sheet-field-label">Style</span>
+              <div class="sheet-style-row" id="sheetStyleRow">
+                <button type="button" class="sheet-style-btn" data-title-style="serif">Serif</button>
+                <button type="button" class="sheet-style-btn" data-title-style="bold">Bold</button>
+                <button type="button" class="sheet-style-btn" data-title-style="clean">CLEAN</button>
+              </div>
+            </div>
+            <div class="sheet-field">
+              <span class="sheet-field-label">Size <small id="sheetTitleSizeValue"></small></span>
+              <input type="range" id="sheetTitleSize" min="0" max="100" value="50" />
+            </div>
+            <div class="sheet-field">
+              <span class="sheet-field-label">Position <small id="sheetTitlePositionValue"></small></span>
+              <input type="range" id="sheetTitlePosition" min="2" max="60" value="17" />
+            </div>
+            <div class="sheet-field">
+              <span class="sheet-field-label">Underline</span>
+              <div class="sheet-color-row" id="sheetTitleColorRow">
+                <button type="button" class="sheet-swatch" data-color="#a8ff4f" style="background:#a8ff4f"></button>
+                <button type="button" class="sheet-swatch" data-color="#e55a46" style="background:#e55a46"></button>
+                <button type="button" class="sheet-swatch" data-color="#55b9af" style="background:#55b9af"></button>
+                <button type="button" class="sheet-swatch" data-color="#1a1a1a" style="background:#1a1a1a"></button>
+                <button type="button" class="sheet-swatch sheet-swatch-outline" data-color="#ffffff" style="background:#ffffff"></button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="mobile-sheet" id="subsSheet" hidden>
+          <div class="mobile-sheet-grabber"></div>
+          <div class="selected-eyebrow"><span>Selected</span><b>Subtitles</b></div>
+          <div class="mobile-sheet-header"><h3>Subtitles</h3><button type="button" class="sheet-done" data-close-sheet="subsSheet">Done</button></div>
+          <div class="mobile-sheet-body">
+            <label class="sheet-toggle-row switch-row">
+              <span>Burn into video</span>
+              <input type="checkbox" id="sheetBurnToggle" checked />
+              <span class="switch"></span>
+            </label>
+            <label class="sheet-row-link">
+              <span>Language</span>
+              <span class="sheet-row-value"><span id="sheetLanguageValue">English only</span><i class="ph ph-caret-right"></i></span>
+              <select id="sheetLanguageSelect" aria-label="Subtitle language">
+                <option value="english">English only</option>
+                <option value="chinese">Chinese only</option>
+                <option value="both">English + Chinese</option>
+              </select>
+            </label>
+            <div class="sheet-field">
+              <span class="sheet-field-label">Size <small id="sheetSubsSizeValue"></small></span>
+              <input type="range" id="sheetSubsSize" min="0" max="100" value="50" />
+            </div>
+            <div class="sheet-field">
+              <span class="sheet-field-label">Position <small id="sheetSubsPositionValue"></small></span>
+              <input type="range" id="sheetSubsPosition" min="0" max="90" value="12" />
+            </div>
+            <div class="sheet-field">
+              <span class="sheet-field-label">Text</span>
+              <div class="sheet-color-row" id="sheetSubsTextColorRow">
+                <button type="button" class="sheet-swatch" data-color="#ffffff" style="background:#ffffff"></button>
+                <button type="button" class="sheet-swatch" data-color="#a8ff4f" style="background:#a8ff4f"></button>
+                <button type="button" class="sheet-swatch" data-color="#e55a46" style="background:#e55a46"></button>
+              </div>
+            </div>
+            <div class="sheet-field">
+              <span class="sheet-field-label">Outline</span>
+              <div class="sheet-color-row" id="sheetSubsOutlineColorRow">
+                <button type="button" class="sheet-swatch" data-color="#000000" style="background:#000000"></button>
+                <button type="button" class="sheet-swatch" data-color="#ffffff" style="background:#ffffff"></button>
+                <button type="button" class="sheet-swatch" data-color="#f5efe4" style="background:#f5efe4"></button>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
-      <details class="timeline-panel" id="timelinePanel" open>
+      <div class="mobile-context-toolbar" id="mobileContextToolbar" hidden>
+        <button type="button" class="ctx-style-btn" id="ctxStyleBtn">Serif</button>
+        <div class="ctx-size-stepper">
+          <button type="button" id="ctxSizeMinus" aria-label="Decrease size">A−</button>
+          <span id="ctxSizeValue">50</span>
+          <button type="button" id="ctxSizePlus" aria-label="Increase size">A+</button>
+        </div>
+        <span class="ctx-color-dot" id="ctxColorDot"></span>
+        <button type="button" class="ctx-more-btn" id="ctxMoreBtn" aria-label="More options"><i class="ph ph-dots-three"></i></button>
+      </div>
+
+      <div class="mobile-tab-switch editor-only" id="mobileTabSwitch">
+        <button type="button" class="mobile-tab-btn active" data-mobile-tab="words">Words</button>
+        <button type="button" class="mobile-tab-btn" data-mobile-tab="video">Video</button>
+      </div>
+
+      <div class="mobile-sheet-backdrop" id="mobileSheetBackdrop" hidden></div>
+
+      <details class="timeline-panel" id="timelinePanel">
         <summary>
           <span class="timeline-title"><i class="ph ph-film-strip"></i><strong>Timeline</strong><small>Drag items to move · drag edges to trim</small></span>
           <span class="timeline-readout"><b id="timelineCurrent">0:00</b><span>/</span><span id="timelineDuration">0:00</span></span>
@@ -186,13 +326,16 @@
           <summary><i class="ph ph-text-aa"></i><span><strong>Title text</strong><small>Optional hook at the top</small></span><i class="ph ph-caret-down"></i></summary>
           <div class="title-popover">
             <span class="reference-badge"><i class="ph ph-sparkle"></i> Style matched from your screenshot</span>
+            <div class="title-header-actions">
+              <button type="button" id="autoTitleBtn" class="mini auto-title-btn"><i class="ph ph-sparkle"></i> Generate title from video</button>
+            </div>
             <input type="text" id="titleZh" class="title-zh" placeholder="Type your title…" />
             <label><span>Style</span><select id="titlePreset"><option value="editorial-lime" selected>Editorial + lime</option><option value="classic">Classic serif</option></select></label>
             <div class="title-accent-row">
               <label><span>Highlight word</span><input type="text" id="titleAccent" placeholder="Last word" /></label>
               <label><span>Highlight</span><input type="color" id="titleAccentColor" value="#a8ff4f" /></label>
             </div>
-            <label><span>Serif font</span><select id="titleFont"><option value="didot" selected>Elegant — Didot</option><option value="new-york">Editorial — New York</option><option value="georgia">Classic — Georgia</option><option value="baskerville">Book — Baskerville</option><option value="songti">Chinese Serif — Songti</option></select></label>
+            <label><span>Font</span><select id="titleFont"><option value="didot" selected>Elegant — Didot</option><option value="new-york">Editorial — New York</option><option value="georgia">Classic — Georgia</option><option value="baskerville">Book — Baskerville</option><option value="songti">Chinese Serif — Songti</option><option value="clean">Clean — Helvetica</option></select></label>
             <label><span>Size</span><input type="range" id="titleSize" min="0" max="100" value="50" /></label>
             <label><span>From top</span><input type="range" id="titleTop" min="2" max="60" value="17" /></label>
           </div>

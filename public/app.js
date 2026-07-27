@@ -15,6 +15,8 @@ let selectedComponentId = null;
 let titleTiming = { start: 0, end: null };
 let referenceObjectUrl = null;
 let referenceSelectedColor = '#a8ff4f';
+let selectedOverlayKey = null; // 'title' | 'subtitle' | null — which preview overlay is selected for drag-resize
+let generatedTitle = null;
 
 const TITLE_FONT_PREVIEW = {
   'new-york': '"New York", "Iowan Old Style", Georgia, serif',
@@ -22,6 +24,7 @@ const TITLE_FONT_PREVIEW = {
   didot: 'Didot, "Bodoni 72", Georgia, serif',
   baskerville: 'Baskerville, "Palatino Linotype", Georgia, serif',
   songti: '"Songti SC", "STSong", Georgia, serif',
+  clean: '"Helvetica Neue", Helvetica, Arial, sans-serif',
 };
 
 // ---------- appearance ----------
@@ -46,6 +49,22 @@ $('themeToggle').addEventListener('click', () => {
 fetch('/api/config').then((r) => r.json()).then((c) => {
   $('engineNote').textContent = 'Basic topic photos use Openverse — no API key required.';
 });
+
+fetch('/api/lan-info').then((r) => r.json()).then(({ url, qr }) => {
+  if (!url || !qr) return;
+  $('phoneQr').src = qr;
+  $('phoneLanUrl').textContent = url;
+  $('phoneContinue').hidden = false;
+  $('copyLanLink').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(url);
+      $('copyLanLink').textContent = 'Copied';
+      setTimeout(() => { $('copyLanLink').textContent = 'Copy link'; }, 1500);
+    } catch {
+      showError('Could not copy — copy the link manually.');
+    }
+  });
+}).catch(() => {});
 
 // ---------- step 1: upload ----------
 const dropZone = $('dropZone');
@@ -83,6 +102,7 @@ const STAGE_LABELS = {
   transcribing: 'Transcribing your video…',
   translating: 'Translating subtitles…',
   'finding-images': 'Finding relevant images…',
+  'drafting-title': 'Drafting a title suggestion…',
 };
 
 async function pollStatus() {
@@ -112,6 +132,7 @@ async function pollStatus() {
       emojis = data.emojis || [];
       components = data.components || [];
       silences = data.silences || [];
+      generatedTitle = data.generatedTitle || null;
       openEditor();
       return;
     }
@@ -129,12 +150,18 @@ const video = $('previewVideo');
 
 function openEditor() {
   show('editor');
+  setMobileTab('words');
   video.src = `/api/video/${jobId}`;
+  if (generatedTitle?.title && !$('titleZh').value.trim()) {
+    $('titleZh').value = generatedTitle.title;
+    $('titleAccent').value = generatedTitle.accent || '';
+  }
   renderSegments();
   renderImages();
   renderEmojis();
   renderComponentList();
   updateComponentOverlay();
+  updateMobileEndCardChip();
   applyStylePreview();
   renderTimeline();
   $('durationSummary').hidden = false;
@@ -233,10 +260,12 @@ function updateTranscriptEditNote() {
   $('transcriptEditNote').textContent = removed > 0 || seconds > 0.1
     ? `${removed} word${removed === 1 ? '' : 's'} removed · preview is ${seconds.toFixed(1)}s shorter`
     : 'Delete any English words to cut their spoken time.';
+  updateMobileAutoCutChip();
 }
 
 function refreshTimelinePlan() {
   if (!segments.length || !Number.isFinite(video.duration)) return;
+  hasUnexportedWork = true;
   timelinePlan = buildTimelinePlan(segments, video.duration, {
     removePauses: $('removePauses').checked,
     silences,
@@ -300,10 +329,15 @@ function updateOverlay() {
   const seg = currentSegment();
   renderCaptionWords($('subZh'), seg?.zh || '', -1);
   renderCaptionWords($('subEn'), seg?.text || '', seg?.activeWordIndex ?? -1);
+  const subHasText = Boolean((seg?.zh || '').trim() || (seg?.text || '').trim());
+  const subOverlay = $('subOverlay');
+  subOverlay.style.pointerEvents = subHasText ? 'auto' : 'none';
+  subOverlay.classList.toggle('overlay-draggable', subHasText);
   updateEntityOverlay();
   updateEmojiOverlay();
   updateComponentOverlay();
   updateTitleOverlayVisibility();
+  updateOverlaySelectionBox();
 }
 
 function enforceCutPlayback() {
@@ -350,6 +384,13 @@ function updateDurationDisplays() {
     ? Math.round((displayedTime / progressDuration) * 1000)
     : 0;
   updateTimelinePlayhead();
+  const durationChip = $('mobileDurationChip');
+  if (durationChip) {
+    const delta = video.duration - editedDuration;
+    durationChip.textContent = delta > 0.15
+      ? `${fmtTime(video.duration)} → ${fmtTime(editedDuration)} · ${delta.toFixed(1)}s tighter`
+      : fmtTime(video.duration);
+  }
 }
 
 video.addEventListener('loadedmetadata', () => {
@@ -469,6 +510,7 @@ function renderImages() {
     const toggle = row.querySelector('input');
     toggle.checked = image.enabled !== false;
     toggle.addEventListener('change', () => {
+      hasUnexportedWork = true;
       images[i].enabled = toggle.checked;
       updateEntityOverlay();
       renderTimeline();
@@ -523,6 +565,7 @@ $('addImageBtn').addEventListener('click', async () => {
       body: JSON.stringify({ query, start, end: start + 3.5 }),
     });
     if (!res.ok) throw new Error((await res.json()).error || 'image not found');
+    hasUnexportedWork = true;
     images.push(await res.json());
     $('imageQuery').value = '';
     renderImages();
@@ -568,6 +611,7 @@ function renderEmojis() {
     const toggle = row.querySelector('input');
     toggle.checked = emoji.enabled !== false;
     toggle.addEventListener('change', () => {
+      hasUnexportedWork = true;
       emojis[index].enabled = toggle.checked;
       updateEmojiOverlay();
       renderTimeline();
@@ -603,6 +647,7 @@ $('addEmojiBtn').addEventListener('click', async () => {
       body: JSON.stringify({ emoji, start, end: start + 2.5, pngData: emojiPngData(emoji) }),
     });
     if (!res.ok) throw new Error((await res.json()).error || 'emoji could not be added');
+    hasUnexportedWork = true;
     emojis.push(await res.json());
     renderEmojis();
     updateEmojiOverlay();
@@ -664,6 +709,7 @@ function componentTimeRange(preset) {
 function addComponent(preset, overrides = {}) {
   const defaults = COMPONENT_PRESETS[preset];
   if (!defaults) return;
+  hasUnexportedWork = true;
   const range = componentTimeRange(preset);
   const item = {
     id: componentId(), type: preset, enabled: true,
@@ -681,6 +727,7 @@ function addComponent(preset, overrides = {}) {
   renderComponentList();
   video.currentTime = item.start;
   updateComponentOverlay();
+  updateMobileEndCardChip();
   return item;
 }
 
@@ -759,6 +806,50 @@ function appendAgentMessage(role, text, result) {
   conversation.scrollTop = conversation.scrollHeight;
 }
 
+async function generateAutoTitle() {
+  const btn = $('autoTitleBtn');
+  if (!segments || !segments.length) {
+    showError('Please wait for the transcript to finish transcribing before generating a title.');
+    return;
+  }
+
+  const originalContent = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="ph ph-circle-notch ph-spin"></i> Generating title…';
+  }
+
+  try {
+    const res = await fetch(`/api/generate-title/${jobId || ''}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ segments }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Title generation failed');
+
+    if (data.title) {
+      $('titleZh').value = data.title;
+      $('titleAccent').value = data.accent || '';
+      video.currentTime = 0;
+      applyStylePreview();
+      updateDurationDisplays();
+
+      const titleCard = document.querySelector('.title-card');
+      if (titleCard && !titleCard.hasAttribute('open')) {
+        titleCard.setAttribute('open', '');
+      }
+    }
+  } catch (err) {
+    showError(err.message || 'Could not generate title.');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = originalContent || '<i class="ph ph-sparkle"></i> Generate title from video';
+    }
+  }
+}
+
 async function runMotionAgent(prompt) {
   const cleanPrompt = prompt.trim();
   if (!cleanPrompt) return;
@@ -766,6 +857,19 @@ async function runMotionAgent(prompt) {
   const button = $('agentSendBtn');
   button.disabled = true;
   button.innerHTML = '<i class="ph ph-circle-notch ph-spin"></i>';
+
+  const lower = cleanPrompt.toLocaleLowerCase();
+  if (/\b(?:generate|make|create|auto)\b.*\btitle\b|\btitle\b.*\b(?:video|hook|about)\b/.test(lower)) {
+    await generateAutoTitle();
+    const titleVal = $('titleZh').value;
+    const accentVal = $('titleAccent').value;
+    appendAgentMessage('assistant', 'I analyzed your transcript, generated a video title hook, and placed it on screen!', `${titleVal} (highlight: "${accentVal}")`);
+    $('agentPrompt').value = '';
+    button.disabled = false;
+    button.innerHTML = '<i class="ph ph-arrow-up"></i>';
+    return;
+  }
+
   await new Promise((resolve) => setTimeout(resolve, 280));
   const spec = parseAgentComponent(cleanPrompt);
   const item = addComponent(spec.type, spec);
@@ -947,6 +1051,7 @@ function renderComponentList() {
 function updateSelectedComponent() {
   const item = currentComponent();
   if (!item) return;
+  hasUnexportedWork = true;
   const start = Math.max(0, Number($('componentStart').value) || 0);
   const end = Math.max(start + .1, Number($('componentEnd').value) || start + .1);
   Object.assign(item, {
@@ -1022,12 +1127,14 @@ $('componentAtPlayhead').addEventListener('click', () => {
 });
 $('deleteComponentBtn').addEventListener('click', () => {
   if (!selectedComponentId) return;
+  hasUnexportedWork = true;
   components = components.filter((item) => item.id !== selectedComponentId);
   selectedComponentId = components.at(-1)?.id || null;
   selectComponent(selectedComponentId);
   $('componentEditor').hidden = !selectedComponentId;
   renderComponentList();
   updateComponentOverlay();
+  updateMobileEndCardChip();
 });
 $('saveComponentBtn').addEventListener('click', saveCurrentComponent);
 renderComponentList();
@@ -1495,7 +1602,12 @@ function applyStylePreview() {
   t.style.textShadow = s.title.preset === 'classic'
     ? `-2px -2px 0 ${oc}, 2px -2px 0 ${oc}, -2px 2px 0 ${oc}, 2px 2px 0 ${oc}, 0 2px 5px rgba(0,0,0,.5)`
     : '0 2px 10px rgba(0,0,0,.18)';
+  t.style.pointerEvents = 'auto';
+  t.classList.add('overlay-draggable');
   updateTitleOverlayVisibility();
+  updateOverlaySelectionBox();
+  updateMobileTitleChip();
+  updateMobileSubsChip();
   renderTimeline();
 }
 
@@ -1507,15 +1619,447 @@ function updateTitleOverlayVisibility() {
   const current = Number(video.currentTime) || 0;
   title.hidden = !hasTitle || current < start || current > end;
 }
+
+// ---------- drag-to-resize the title and subtitle overlays directly in the preview ----------
+const OVERLAY_RESIZE_TARGETS = {
+  title: {
+    el: () => $('titleOverlay'), sliderId: 'titleSize',
+    positionId: 'titleTop', posMin: 2, posMax: 60, posSign: 1, posScale: 1,
+  },
+  subtitle: {
+    el: () => $('subOverlay'), sliderId: 'fontSize',
+    positionId: 'positionPct', posMin: 0, posMax: 90, posSign: -1, posScale: 0.8,
+  },
+};
+
+function updateOverlaySelectionBox() {
+  const box = $('overlaySelectionBox');
+  const config = OVERLAY_RESIZE_TARGETS[selectedOverlayKey];
+  const target = config?.el();
+  const hasSelection = Boolean(config && target && !target.hidden);
+  document.body.classList.toggle('has-overlay-selection', hasSelection);
+  if (hasSelection) {
+    updateMobileContextChrome();
+    // On desktop the selected-element panel docks inline under the preview, so
+    // selecting something on canvas opens it directly (mobile keeps the explicit chip tap).
+    if (window.innerWidth > 760) openSheet(selectedOverlayKey === 'title' ? 'titleSheet' : 'subsSheet');
+  }
+  if (!hasSelection) { box.hidden = true; return; }
+  const frame = document.querySelector('.phone-frame');
+  const frameRect = frame.getBoundingClientRect();
+  const range = document.createRange();
+  range.selectNodeContents(target);
+  const rect = range.getBoundingClientRect();
+  if (!rect.width || !rect.height) { box.hidden = true; return; }
+  box.hidden = false;
+  box.style.left = `${rect.left - frameRect.left - 6}px`;
+  box.style.top = `${rect.top - frameRect.top - 6}px`;
+  box.style.width = `${rect.width + 12}px`;
+  box.style.height = `${rect.height + 12}px`;
+}
+
+// One finger (or mouse) dragging the text body moves it. Works identically for
+// touch/mouse/pen since Pointer Events + pointer capture unify all three —
+// this avoids the flakiness of tracking two separate touches across elements.
+function beginOverlayMove(key, event) {
+  if (event.button !== undefined && event.button !== 0) return;
+  const config = OVERLAY_RESIZE_TARGETS[key];
+  const slider = $(config.positionId);
+  const target = event.currentTarget;
+  event.preventDefault();
+  selectedOverlayKey = key;
+  updateOverlaySelectionBox();
+  const startValue = +slider.value;
+  const startY = event.clientY;
+  const frameRect = document.querySelector('.phone-frame').getBoundingClientRect();
+  target.setPointerCapture(event.pointerId);
+  function onMove(moveEvent) {
+    const dyPct = ((moveEvent.clientY - startY) / frameRect.height) * 100;
+    const next = Math.max(config.posMin, Math.min(config.posMax,
+      Math.round(startValue + config.posSign * (dyPct / config.posScale))));
+    if (+slider.value !== next) {
+      slider.value = next;
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  }
+  function onUp(upEvent) {
+    target.releasePointerCapture(upEvent.pointerId);
+    target.removeEventListener('pointermove', onMove);
+    target.removeEventListener('pointerup', onUp);
+    target.removeEventListener('pointercancel', onUp);
+  }
+  target.addEventListener('pointermove', onMove);
+  target.addEventListener('pointerup', onUp);
+  target.addEventListener('pointercancel', onUp);
+}
+
+// Dragging a corner handle resizes — each corner's outward direction maps to "bigger".
+const HANDLE_DELTA = {
+  tl: (dx, dy) => -(dx + dy),
+  tr: (dx, dy) => dx - dy,
+  bl: (dx, dy) => dy - dx,
+  br: (dx, dy) => dx + dy,
+};
+
+function beginHandleResize(corner, event) {
+  if (event.button !== undefined && event.button !== 0) return;
+  if (!selectedOverlayKey) return;
+  const config = OVERLAY_RESIZE_TARGETS[selectedOverlayKey];
+  const slider = $(config.sliderId);
+  const handle = event.currentTarget;
+  event.preventDefault();
+  event.stopPropagation();
+  const startValue = +slider.value;
+  const startX = event.clientX;
+  const startY = event.clientY;
+  handle.setPointerCapture(event.pointerId);
+  function onMove(moveEvent) {
+    const dx = moveEvent.clientX - startX;
+    const dy = moveEvent.clientY - startY;
+    const delta = HANDLE_DELTA[corner](dx, dy);
+    const next = Math.max(0, Math.min(100, Math.round(startValue + delta / 2)));
+    if (+slider.value !== next) {
+      slider.value = next;
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  }
+  function onUp(upEvent) {
+    handle.releasePointerCapture(upEvent.pointerId);
+    handle.removeEventListener('pointermove', onMove);
+    handle.removeEventListener('pointerup', onUp);
+    handle.removeEventListener('pointercancel', onUp);
+  }
+  handle.addEventListener('pointermove', onMove);
+  handle.addEventListener('pointerup', onUp);
+  handle.addEventListener('pointercancel', onUp);
+}
+
+$('titleOverlay').addEventListener('pointerdown', (event) => {
+  event.stopPropagation();
+  beginOverlayMove('title', event);
+});
+$('subOverlay').addEventListener('pointerdown', (event) => {
+  event.stopPropagation();
+  beginOverlayMove('subtitle', event);
+});
+document.querySelectorAll('.overlay-resize-handle').forEach((handle) => {
+  handle.addEventListener('pointerdown', (event) => {
+    event.stopPropagation();
+    beginHandleResize(handle.dataset.corner, event);
+  });
+});
+document.querySelector('.phone-frame').addEventListener('pointerdown', () => {
+  if (!selectedOverlayKey) return;
+  selectedOverlayKey = null;
+  updateOverlaySelectionBox();
+});
+
+// ---------- mobile app-like editor (Words/Video tabs, chips, bottom sheets) ----------
+let mobileTab = 'words';
+let lastSubtitleMode = 'english';
+
+const TITLE_STYLE_MAP = {
+  serif: { preset: 'editorial-lime', font: 'didot' },
+  bold: { preset: 'classic', font: 'georgia' },
+  clean: { preset: 'classic', font: 'clean' },
+};
+const TITLE_STYLE_LABELS = { serif: 'Serif', bold: 'Bold', clean: 'Clean' };
+
+function currentTitleStyleKey() {
+  const preset = $('titlePreset').value;
+  const font = $('titleFont').value;
+  if (preset === 'editorial-lime') return 'serif';
+  if (font === 'clean') return 'clean';
+  return 'bold';
+}
+
+function subtitleSizeLabel(value) {
+  const v = +value;
+  if (v < 25) return 'Small';
+  if (v < 55) return 'Med';
+  if (v < 80) return 'Lrg';
+  return 'XL';
+}
+
+function setMobileTab(tab) {
+  mobileTab = tab;
+  document.body.dataset.mobileTab = tab;
+  document.querySelectorAll('.mobile-tab-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.mobileTab === tab);
+  });
+  closeSheets();
+  if (tab !== 'video') {
+    selectedOverlayKey = null;
+    updateOverlaySelectionBox();
+  }
+}
+document.querySelectorAll('.mobile-tab-btn').forEach((btn) => {
+  btn.addEventListener('click', () => setMobileTab(btn.dataset.mobileTab));
+});
+
+$('mobileBackBtn')?.addEventListener('click', () => $('restartBtn').click());
+
+$('showTimelineBtn')?.addEventListener('click', () => { $('timelinePanel').open = !$('timelinePanel').open; });
+$('timelinePanel')?.addEventListener('toggle', () => {
+  const panel = $('timelinePanel');
+  $('showTimelineBtn')?.closest('.edit-summary')?.classList.toggle('timeline-open', panel.open);
+  if ($('showTimelineBtn')) $('showTimelineBtn').firstChild.textContent = panel.open ? 'Hide timeline ' : 'Show timeline ';
+});
+
+function updateMobileAutoCutChip() {
+  const chip = $('mobileAutoCutChip');
+  const sub = $('mobileAutoCutSub');
+  if (!chip || !sub) return;
+  const on = $('removePauses').checked;
+  chip.setAttribute('aria-pressed', String(on));
+  const originalCount = segments.reduce((sum, segment) =>
+    sum + `${segment.sourceText ?? ''}`.trim().split(/\s+/).filter(Boolean).length, 0);
+  const keptCount = segments.reduce((sum, segment) =>
+    sum + `${segment.text ?? ''}`.trim().split(/\s+/).filter(Boolean).length, 0);
+  const removed = originalCount - keptCount;
+  sub.textContent = removed > 0 ? `${removed} word${removed === 1 ? '' : 's'}` : (on ? 'On' : 'Off');
+}
+$('mobileAutoCutChip')?.addEventListener('click', () => {
+  $('removePauses').checked = !$('removePauses').checked;
+  $('removePauses').dispatchEvent(new Event('change', { bubbles: true }));
+  updateMobileAutoCutChip();
+});
+
+function updateMobileTitleChip() {
+  const sub = $('mobileTitleChipSub');
+  if (!sub) return;
+  const hasTitle = Boolean($('titleZh').value.trim());
+  sub.textContent = hasTitle ? (TITLE_STYLE_LABELS[currentTitleStyleKey()] || 'Serif') : 'Add title';
+}
+$('mobileTitleChip')?.addEventListener('click', () => openSheet('titleSheet'));
+
+function updateMobileSubsChip() {
+  const chip = $('mobileSubsChip');
+  const sub = $('mobileSubsChipSub');
+  if (!chip || !sub) return;
+  const on = $('subtitleMode').value !== 'none';
+  chip.setAttribute('aria-pressed', String(on));
+  sub.textContent = on ? 'On' : 'Off';
+}
+$('mobileSubsChip')?.addEventListener('click', () => openSheet('subsSheet'));
+
+function updateMobileEndCardChip() {
+  const chip = $('mobileEndCardChip');
+  const sub = $('mobileEndCardChipSub');
+  if (!chip || !sub) return;
+  const endCard = components.find((item) => item.type === 'end-card');
+  chip.setAttribute('aria-pressed', String(Boolean(endCard)));
+  sub.textContent = endCard ? 'Added' : 'Add';
+}
+$('mobileEndCardChip')?.addEventListener('click', () => {
+  let endCard = components.find((item) => item.type === 'end-card');
+  if (!endCard) {
+    addComponent('end-card');
+    endCard = components.find((item) => item.type === 'end-card');
+  } else {
+    selectComponent(endCard.id);
+  }
+  updateMobileEndCardChip();
+  const componentDetails = document.querySelector('.component-card');
+  componentDetails.setAttribute('open', '');
+  componentDetails.scrollIntoView({ behavior: 'smooth', block: 'center' });
+});
+
+// ---- bottom sheets ----
+function openSheet(id) {
+  $('mobileSheetBackdrop').hidden = false;
+  document.querySelectorAll('.mobile-sheet').forEach((sheet) => { sheet.hidden = sheet.id !== id; });
+  if (id === 'titleSheet') syncTitleSheetFromState();
+  if (id === 'subsSheet') syncSubsSheetFromState();
+}
+function closeSheets() {
+  $('mobileSheetBackdrop').hidden = true;
+  document.querySelectorAll('.mobile-sheet').forEach((sheet) => { sheet.hidden = true; });
+}
+$('mobileSheetBackdrop')?.addEventListener('click', closeSheets);
+document.querySelectorAll('[data-close-sheet]').forEach((btn) => btn.addEventListener('click', closeSheets));
+
+// ---- title sheet ----
+function syncTitleSheetFromState() {
+  const text = $('titleZh').value.trim();
+  $('sheetTitlePreview').textContent = text || 'Add a title to your video';
+  $('sheetTitlePreview').hidden = false;
+  $('sheetTitleInput').hidden = true;
+  $('sheetTitleInput').value = $('titleZh').value;
+  const key = currentTitleStyleKey();
+  document.querySelectorAll('.sheet-style-btn').forEach((btn) =>
+    btn.classList.toggle('selected', btn.dataset.titleStyle === key));
+  $('sheetTitleSize').value = $('titleSize').value;
+  $('sheetTitleSizeValue').textContent = `${$('titleSize').value}px`;
+  if ($('sheetTitlePosition')) {
+    $('sheetTitlePosition').value = $('titleTop').value;
+    $('sheetTitlePositionValue').textContent = `${$('titleTop').value}%`;
+  }
+  document.querySelectorAll('#sheetTitleColorRow .sheet-swatch').forEach((swatch) => {
+    swatch.classList.toggle('selected', swatch.dataset.color.toLowerCase() === $('titleAccentColor').value.toLowerCase());
+  });
+}
+function revealTitleInput() {
+  $('sheetTitlePreview').hidden = true;
+  $('sheetTitleInput').hidden = false;
+  $('sheetTitleInput').focus();
+}
+$('sheetTitlePreview')?.addEventListener('click', revealTitleInput);
+$('sheetEditTitleBtn')?.addEventListener('click', revealTitleInput);
+$('sheetTitleInput')?.addEventListener('input', () => {
+  $('titleZh').value = $('sheetTitleInput').value;
+  hasUnexportedWork = true;
+  applyStylePreview();
+});
+$('sheetTitleInput')?.addEventListener('blur', syncTitleSheetFromState);
+$('sheetRegenerateBtn')?.addEventListener('click', async () => {
+  await generateAutoTitle();
+  syncTitleSheetFromState();
+});
+document.querySelectorAll('.sheet-style-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const map = TITLE_STYLE_MAP[btn.dataset.titleStyle];
+    if (!map) return;
+    $('titlePreset').value = map.preset;
+    $('titleFont').value = map.font;
+    hasUnexportedWork = true;
+    applyStylePreview();
+    syncTitleSheetFromState();
+  });
+});
+$('sheetTitleSize')?.addEventListener('input', () => {
+  $('titleSize').value = $('sheetTitleSize').value;
+  $('titleSize').dispatchEvent(new Event('input', { bubbles: true }));
+  $('sheetTitleSizeValue').textContent = `${$('sheetTitleSize').value}px`;
+});
+$('sheetTitlePosition')?.addEventListener('input', () => {
+  $('titleTop').value = $('sheetTitlePosition').value;
+  $('titleTop').dispatchEvent(new Event('input', { bubbles: true }));
+  $('sheetTitlePositionValue').textContent = `${$('sheetTitlePosition').value}%`;
+});
+document.querySelectorAll('#sheetTitleColorRow .sheet-swatch').forEach((swatch) => {
+  swatch.addEventListener('click', () => {
+    $('titleAccentColor').value = swatch.dataset.color;
+    $('titleAccentColor').dispatchEvent(new Event('input', { bubbles: true }));
+    syncTitleSheetFromState();
+  });
+});
+
+// ---- subtitles sheet ----
+function syncSubsSheetFromState() {
+  const mode = $('subtitleMode').value;
+  $('sheetBurnToggle').checked = mode !== 'none';
+  if (mode !== 'none') lastSubtitleMode = mode;
+  const label = mode === 'chinese' ? 'Chinese only' : mode === 'both' ? 'English + Chinese' : 'English only';
+  $('sheetLanguageValue').textContent = label;
+  $('sheetLanguageSelect').value = mode === 'none' ? lastSubtitleMode : mode;
+  $('sheetSubsSize').value = $('fontSize').value;
+  $('sheetSubsSizeValue').textContent = subtitleSizeLabel($('fontSize').value);
+  if ($('sheetSubsPosition')) {
+    $('sheetSubsPosition').value = $('positionPct').value;
+    $('sheetSubsPositionValue').textContent = `${$('positionPct').value}%`;
+  }
+  document.querySelectorAll('#sheetSubsTextColorRow .sheet-swatch').forEach((swatch) => {
+    swatch.classList.toggle('selected', swatch.dataset.color.toLowerCase() === $('subColor').value.toLowerCase());
+  });
+  document.querySelectorAll('#sheetSubsOutlineColorRow .sheet-swatch').forEach((swatch) => {
+    swatch.classList.toggle('selected', swatch.dataset.color.toLowerCase() === $('outlineColor').value.toLowerCase());
+  });
+}
+$('sheetBurnToggle')?.addEventListener('change', () => {
+  if ($('sheetBurnToggle').checked) {
+    $('subtitleMode').value = lastSubtitleMode || 'english';
+  } else {
+    if ($('subtitleMode').value !== 'none') lastSubtitleMode = $('subtitleMode').value;
+    $('subtitleMode').value = 'none';
+  }
+  $('subtitleMode').dispatchEvent(new Event('input', { bubbles: true }));
+  syncSubsSheetFromState();
+});
+$('sheetLanguageSelect')?.addEventListener('change', () => {
+  lastSubtitleMode = $('sheetLanguageSelect').value;
+  $('subtitleMode').value = $('sheetLanguageSelect').value;
+  $('subtitleMode').dispatchEvent(new Event('input', { bubbles: true }));
+  syncSubsSheetFromState();
+});
+$('sheetSubsSize')?.addEventListener('input', () => {
+  $('fontSize').value = $('sheetSubsSize').value;
+  $('fontSize').dispatchEvent(new Event('input', { bubbles: true }));
+  $('sheetSubsSizeValue').textContent = subtitleSizeLabel($('sheetSubsSize').value);
+});
+$('sheetSubsPosition')?.addEventListener('input', () => {
+  $('positionPct').value = $('sheetSubsPosition').value;
+  $('positionPct').dispatchEvent(new Event('input', { bubbles: true }));
+  $('sheetSubsPositionValue').textContent = `${$('sheetSubsPosition').value}%`;
+});
+document.querySelectorAll('#sheetSubsTextColorRow .sheet-swatch').forEach((swatch) => {
+  swatch.addEventListener('click', () => {
+    $('subColor').value = swatch.dataset.color;
+    $('subColor').dispatchEvent(new Event('input', { bubbles: true }));
+    syncSubsSheetFromState();
+  });
+});
+document.querySelectorAll('#sheetSubsOutlineColorRow .sheet-swatch').forEach((swatch) => {
+  swatch.addEventListener('click', () => {
+    $('outlineColor').value = swatch.dataset.color;
+    $('outlineColor').dispatchEvent(new Event('input', { bubbles: true }));
+    syncSubsSheetFromState();
+  });
+});
+
+// ---- floating contextual toolbar (Video tab, overlay selected) ----
+function updateMobileContextChrome() {
+  const label = $('mobileContextLabel');
+  if (!label) return;
+  if (selectedOverlayKey === 'title') {
+    const start = titleTiming.start ?? 0;
+    const end = Number.isFinite(titleTiming.end) ? titleTiming.end : timelineSourceDuration();
+    label.textContent = `Title · ${fmtTime(start)}–${fmtTime(end)}`;
+    if ($('titleSheetTimeRange')) $('titleSheetTimeRange').textContent = `at ${fmtTime(start)}–${fmtTime(end)}`;
+    $('ctxStyleBtn').hidden = false;
+    $('ctxStyleBtn').textContent = TITLE_STYLE_LABELS[currentTitleStyleKey()] || 'Serif';
+    $('ctxSizeValue').textContent = $('titleSize').value;
+    $('ctxColorDot').hidden = false;
+    $('ctxColorDot').style.background = $('titleAccentColor').value;
+  } else if (selectedOverlayKey === 'subtitle') {
+    label.textContent = 'Subtitles';
+    $('ctxStyleBtn').hidden = true;
+    $('ctxSizeValue').textContent = $('fontSize').value;
+    $('ctxColorDot').hidden = false;
+    $('ctxColorDot').style.background = $('subColor').value;
+  }
+}
+function stepContextSize(delta) {
+  const sliderId = selectedOverlayKey === 'title' ? 'titleSize' : 'fontSize';
+  const slider = $(sliderId);
+  slider.value = Math.max(0, Math.min(100, +slider.value + delta));
+  slider.dispatchEvent(new Event('input', { bubbles: true }));
+}
+$('ctxStyleBtn')?.addEventListener('click', () => { if (selectedOverlayKey === 'title') openSheet('titleSheet'); });
+$('ctxColorDot')?.addEventListener('click', () => openSheet(selectedOverlayKey === 'title' ? 'titleSheet' : 'subsSheet'));
+$('ctxMoreBtn')?.addEventListener('click', () => openSheet(selectedOverlayKey === 'title' ? 'titleSheet' : 'subsSheet'));
+$('ctxSizeMinus')?.addEventListener('click', () => stepContextSize(-5));
+$('ctxSizePlus')?.addEventListener('click', () => stepContextSize(5));
+
 ['fontSize', 'positionPct', 'subColor', 'outlineColor', 'subtitleMode', 'titleZh', 'titlePreset', 'titleAccent', 'titleAccentColor', 'titleFont', 'titleSize', 'titleTop'].forEach((id) =>
-  $(id).addEventListener('input', applyStylePreview)
+  $(id).addEventListener('input', () => { hasUnexportedWork = true; applyStylePreview(); })
 );
+$('autoTitleBtn')?.addEventListener('click', generateAutoTitle);
 $('removePauses').addEventListener('change', refreshTimelinePlan);
 
 // ---------- export ----------
+let hasUnexportedWork = false;
+const EXPORT_BTN_IDLE = $('exportBtn').innerHTML;
+window.addEventListener('beforeunload', (event) => {
+  if (!hasUnexportedWork) return;
+  event.preventDefault();
+  event.returnValue = '';
+});
+
 $('exportBtn').addEventListener('click', async () => {
   const btn = $('exportBtn');
   btn.disabled = true;
+  btn.innerHTML = '<i class="ph ph-circle-notch ph-spin"></i> Exporting…';
   $('exportStatus').textContent = getStyle().removePauses
     ? 'Cutting pauses and rendering…'
     : 'Rendering video…';
@@ -1531,15 +2075,19 @@ $('exportBtn').addEventListener('click', async () => {
     const link = $('downloadLink');
     link.href = `/api/download/${jobId}`;
     link.hidden = false;
+    hasUnexportedWork = false;
   } catch (err) {
     showError(err.message);
     $('exportStatus').textContent = '';
   } finally {
     btn.disabled = false;
+    btn.innerHTML = EXPORT_BTN_IDLE;
   }
 });
 
 $('restartBtn').addEventListener('click', () => {
+  if (hasUnexportedWork && !confirm('Start a new video? Your edits since the last export will be lost.')) return;
+  hasUnexportedWork = false;
   jobId = null;
   segments = [];
   images = [];
@@ -1547,6 +2095,9 @@ $('restartBtn').addEventListener('click', () => {
   components = [];
   titleTiming = { start: 0, end: null };
   selectedComponentId = null;
+  selectedOverlayKey = null;
+  $('overlaySelectionBox').hidden = true;
+  setMobileTab('words');
   video.pause();
   video.src = '';
   timelinePlan = null;
@@ -1557,6 +2108,7 @@ $('restartBtn').addEventListener('click', () => {
   $('titleAccent').value = '';
   renderComponentList();
   updateComponentOverlay();
+  updateMobileEndCardChip();
   history.replaceState(null, '', location.pathname);
   show('drop');
 });
